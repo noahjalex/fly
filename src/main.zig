@@ -50,6 +50,39 @@ pub fn main(init: std.process.Init) !void {
         var req = try httpServer.receiveHead();
         std.debug.print("got: {any} {s}\n", .{ req.head.method, req.head.target });
 
+        // split up target path components
+        // i.e. /subdirectory/ OR /subdirectory -> serve that directory
+        // i.e. /index.html OR /subdirectory/index.html -> serve the respective file
+        var path_buf: [256]u8 = undefined;
+        var path_lgth: usize = 0;
+        @memcpy(
+            path_buf[path_lgth..1],
+            ".",
+        );
+        path_lgth +=1;
+
+        @memcpy(
+            path_buf[path_lgth..path_lgth+req.head.target.len],
+            req.head.target
+        );
+        path_lgth += req.head.target.len;
+
+        // read directories
+        var dir = std.Io.Dir.cwd().openDir(init.io, path_buf[0..path_lgth], .{ .iterate = true }) catch |err| {
+            switch (err) {
+                error.FileNotFound => {
+                    try req.respond("Not found", .{
+                        .keep_alive = false,
+                        .status = std.http.Status.not_found,
+                    });
+                    continue;
+                },
+                else => std.debug.panic("error: {}", .{err}),
+            }
+        };
+        defer dir.close(init.io);
+
+        // write response
         var response_buffer: [4096]u8 = undefined;
         var response = try req.respondStreaming(&response_buffer, .{
             .respond_options = .{
@@ -63,9 +96,6 @@ pub fn main(init: std.process.Init) !void {
             },
         });
 
-        // read directories
-        var dir = try std.Io.Dir.cwd().openDir(init.io, ".", .{ .iterate = true });
-        defer dir.close(init.io);
 
         try writePremable(&response.writer);
 
@@ -110,9 +140,9 @@ fn writeEntry(
     is_directory: bool,
 ) !void {
     if (is_directory) {
-        try writer.print("<li>{s}/</li>\n", .{name});
+        try writer.print("<li><a href=\"{s}\">{s}/</a></li>\n", .{name, name});
     } else {
-        try writer.print("<li>{s}</li>\n", .{name});
+        try writer.print("<li><a href=\"{s}\">{s}</a></li>\n", .{name, name});
     }
 }
 
