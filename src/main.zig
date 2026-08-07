@@ -2,40 +2,6 @@ const std = @import("std");
 
 const zig_scripts = @import("zig_scripts");
 
-const DirectoryEntry = struct {
-    name_buffer: [std.Io.Dir.max_name_bytes]u8,
-    name_len: usize,
-    kind: std.Io.File.Kind,
-
-    pub fn name(self: *const DirectoryEntry) []const u8 {
-        return self.name_buffer[0..self.name_len];
-    }
-};
-
-const TooManyEntries = error{};
-
-fn readEntries(io: std.Io, dir: std.Io.Dir, output: []DirectoryEntry) ![]DirectoryEntry {
-    var dir_iterator = dir.iterate();
-    var count: usize = 0;
-
-    while (try dir_iterator.next(io)) |entry| {
-        if (count == output.len) {
-            return error.TooManyEntries;
-        }
-
-        @memcpy(
-            output[count].name_buffer[0..entry.name.len],
-            entry.name,
-        );
-
-        output[count].name_len = entry.name.len;
-        output[count].kind = entry.kind;
-        count += 1;
-    }
-
-    return output[0..count];
-}
-
 // Application should be named 'serve' or something obvious
 // When run, it opens fileserver on specified port (only arg provided) and serves files from there.
 pub fn main(init: std.process.Init) !void {
@@ -97,17 +63,20 @@ pub fn main(init: std.process.Init) !void {
             },
         });
 
-        // read directries
+        // read directories
         var dir = try std.Io.Dir.cwd().openDir(init.io, ".", .{ .iterate = true });
         defer dir.close(init.io);
 
-        var storage: [256]DirectoryEntry = undefined;
-        const entries = try readEntries(init.io, dir, &storage);
-
         try writePremable(&response.writer);
 
-        for (entries) |*entry| {
-            try writeEntry(&response.writer, entry.name(), entry.kind == .directory);
+        var iterator = dir.iterate();
+
+        while (try iterator.next(init.io)) |entry| {
+            try writeEntry(
+                &response.writer,
+                entry.name,
+                entry.kind == .directory
+            );
         }
 
         try writeClosing(&response.writer);
