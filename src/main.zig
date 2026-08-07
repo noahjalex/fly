@@ -57,6 +57,12 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    // to create a little tcp server thing.
+    // get address
+    // bind process to address
+    // accept connections to that
+    // handle them
+
     // want to create a file server wherever this is run
     // start by just opening a socket and attaching it to that open port?
 }
