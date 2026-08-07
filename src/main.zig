@@ -82,48 +82,42 @@ pub fn main(init: std.process.Init) !void {
 
         var httpServer = std.http.Server.init(reader, writer);
         var req = try httpServer.receiveHead();
-        std.debug.print("target: {s}\n", .{req.head.target});
-        std.debug.print("method: {any}\n", .{req.head.method});
-        std.debug.print("content-type: {?s}\n", .{req.head.content_type});
-        std.debug.print("expect: {?s}\n", .{req.head.expect});
+        std.debug.print("got: {any} {s}\n", .{ req.head.method, req.head.target });
 
+        var response_buffer: [4096]u8 = undefined;
+        var response = try req.respondStreaming(&response_buffer, .{
+            .respond_options = .{
+                .keep_alive = false,
+                .extra_headers = &.{
+                    .{
+                        .name = "content-type",
+                        .value = "text/html; charset=utf-8",
+                    },
+                },
+            },
+        });
+
+        // read directries
         var dir = try std.Io.Dir.cwd().openDir(init.io, ".", .{ .iterate = true });
         defer dir.close(init.io);
 
         var storage: [256]DirectoryEntry = undefined;
         const entries = try readEntries(init.io, dir, &storage);
 
-
-        // construct the html
-        var html_buffer: [64 * 1024]u8 = undefined;
-        var html_writer: std.Io.Writer = .fixed(&html_buffer);
-
-        try writePremable(&html_writer);
+        try writePremable(&response.writer);
 
         for (entries) |*entry| {
-            try writeEntry(&html_writer, entry.name(),  entry.kind == .directory);
+            try writeEntry(&response.writer, entry.name(), entry.kind == .directory);
         }
 
-        try writeClosing(&html_writer);
+        try writeClosing(&response.writer);
+        try response.end();
 
-        const html = html_writer.buffered();
-
-
-        try req.respond(html, .{
-            .keep_alive = false,
-            .extra_headers = &.{
-                .{
-                    .name = "content-type",
-                    .value = "text/html; charset=utf-8",
-                },
-            },
-        });
         // now we know stuff about the request:
         // if the method is anything other than 'GET', then uhh, dont' do that plz.
         // if you request outside of our directory, then send back like a bad request or something
         // if you request a directory (or '/'), show the list of files within that directory
         // if you request a file, return that on its own.
-        std.debug.print("request: {}\n", .{req});
     }
 }
 
@@ -152,7 +146,6 @@ fn writeEntry(
         try writer.print("<li>{s}</li>\n", .{name});
     }
 }
-
 
 fn writeClosing(writer: *std.Io.Writer) !void {
     try writer.writeAll(
