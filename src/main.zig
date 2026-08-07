@@ -155,7 +155,35 @@ pub fn main(init: std.process.Init) !void {
 fn writePremable(writer: *std.Io.Writer) !void {
     try writer.writeAll(
         \\<!DOCTYPE html>
-        \\<html lang="en"></html>
+        \\<html lang="en">
+        \\<head>
+        \\<meta charset="UTF-8">
+        \\<meta name="viewport" content="width=device-width, initial-scale=1.0">
+        \\<title>Page Title</title>
+        \\</head>
+        \\<body>
+        \\<ul>
+    );
+}
+
+fn writeEntry(
+    writer: *std.Io.Writer,
+    path: []const u8,
+    name: []const u8,
+    is_directory: bool,
+) !void {
+    if (is_directory) {
+        try writer.print("<li><a href=\"{s}\">{s}/</a></li>\n", .{path, name});
+    } else {
+        try writer.print("<li><a href=\"{s}\">{s}</a></li>\n", .{path, name});
+    }
+}
+
+fn writeClosing(writer: *std.Io.Writer) !void {
+    try writer.writeAll(
+        \\</ul>
+        \\</body>
+        \\</html>
         \\
     );
 }
