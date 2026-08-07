@@ -93,21 +93,72 @@ pub fn main(init: std.process.Init) !void {
         var storage: [256]DirectoryEntry = undefined;
         const entries = try readEntries(init.io, dir, &storage);
 
+
+        // construct the html
+        var html_buffer: [64 * 1024]u8 = undefined;
+        var html_writer: std.Io.Writer = .fixed(&html_buffer);
+
+        try writePremable(&html_writer);
+
         for (entries) |*entry| {
-            std.debug.print(
-                "{s}: {s}\n",
-                .{ @tagName(entry.kind), entry.name() },
-            );
+            try writeEntry(&html_writer, entry.name(),  entry.kind == .directory);
         }
 
+        try writeClosing(&html_writer);
+
+        const html = html_writer.buffered();
+
+
+        try req.respond(html, .{
+            .keep_alive = false,
+            .extra_headers = &.{
+                .{
+                    .name = "content-type",
+                    .value = "text/html; charset=utf-8",
+                },
+            },
+        });
         // now we know stuff about the request:
         // if the method is anything other than 'GET', then uhh, dont' do that plz.
         // if you request outside of our directory, then send back like a bad request or something
         // if you request a directory (or '/'), show the list of files within that directory
         // if you request a file, return that on its own.
-
         std.debug.print("request: {}\n", .{req});
-
-        try req.respond("hello there", .{});
     }
+}
+
+fn writePremable(writer: *std.Io.Writer) !void {
+    try writer.writeAll(
+        \\<!DOCTYPE html>
+        \\<html lang="en">
+        \\<head>
+        \\<meta charset="UTF-8">
+        \\<meta name="viewport" content="width=device-width, initial-scale=1.0">
+        \\<title>Page Title</title>
+        \\</head>
+        \\<body>
+        \\<ul>
+    );
+}
+
+fn writeEntry(
+    writer: *std.Io.Writer,
+    name: []const u8,
+    is_directory: bool,
+) !void {
+    if (is_directory) {
+        try writer.print("<li>{s}/</li>\n", .{name});
+    } else {
+        try writer.print("<li>{s}</li>\n", .{name});
+    }
+}
+
+
+fn writeClosing(writer: *std.Io.Writer) !void {
+    try writer.writeAll(
+        \\</ul>
+        \\</body>
+        \\</html>
+        \\
+    );
 }
