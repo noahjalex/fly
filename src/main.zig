@@ -2,6 +2,40 @@ const std = @import("std");
 
 const zig_scripts = @import("zig_scripts");
 
+const DirectoryEntry = struct {
+    name_buffer: [std.Io.Dir.max_name_bytes]u8,
+    name_len: usize,
+    kind: std.Io.File.Kind,
+
+    pub fn name(self: *const DirectoryEntry) []const u8 {
+        return self.name_buffer[0..self.name_len];
+    }
+};
+
+const TooManyEntries = error{};
+
+fn readEntries(io: std.Io, dir: std.Io.Dir, output: []DirectoryEntry) ![]DirectoryEntry {
+    var dir_iterator = dir.iterate();
+    var count: usize = 0;
+
+    while (try dir_iterator.next(io)) |entry| {
+        if (count == output.len) {
+            return error.TooManyEntries;
+        }
+
+        @memcpy(
+            output[count].name_buffer[0..entry.name.len],
+            entry.name,
+        );
+
+        output[count].name_len = entry.name.len;
+        output[count].kind = entry.kind;
+        count += 1;
+    }
+
+    return output[0..count];
+}
+
 // Application should be named 'serve' or something obvious
 // When run, it opens fileserver on specified port (only arg provided) and serves files from there.
 pub fn main(init: std.process.Init) !void {
@@ -19,7 +53,7 @@ pub fn main(init: std.process.Init) !void {
 
     // attempt to parse into port
     const port = std.fmt.parseInt(u16, port_text, 10) catch {
-        std.debug.print("invalid port: {s}", .{ port_text });
+        std.debug.print("invalid port: {s}", .{port_text});
         return;
     };
 
@@ -39,38 +73,41 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("accepted conn\n", .{});
 
         var reader_buffer: [4096]u8 = undefined; // a 4096 byte buffer (on the stack)
+        var writer_buffer: [4096]u8 = undefined;
+
         var stream_reader = conn.reader(init.io, &reader_buffer);
+        var stream_writer = conn.writer(init.io, &writer_buffer);
         const reader = &stream_reader.interface;
+        const writer = &stream_writer.interface;
 
-        var data: [1024]u8 = undefined;
-        while (true) {
-            const count = try reader.readSliceShort(&data);
+        var httpServer = std.http.Server.init(reader, writer);
+        var req = try httpServer.receiveHead();
+        std.debug.print("target: {s}\n", .{req.head.target});
+        std.debug.print("method: {any}\n", .{req.head.method});
+        std.debug.print("content-type: {?s}\n", .{req.head.content_type});
+        std.debug.print("expect: {?s}\n", .{req.head.expect});
 
-            if (count == 0) {
-                break;
-            }
+        var dir = try std.Io.Dir.cwd().openDir(init.io, ".", .{ .iterate = true });
+        defer dir.close(init.io);
 
-            std.debug.print("received {d} bytes: {s}\n", .{
-                count,
-                data[0..count],
-            });
+        var storage: [256]DirectoryEntry = undefined;
+        const entries = try readEntries(init.io, dir, &storage);
+
+        for (entries) |*entry| {
+            std.debug.print(
+                "{s}: {s}\n",
+                .{ @tagName(entry.kind), entry.name() },
+            );
         }
+
+        // now we know stuff about the request:
+        // if the method is anything other than 'GET', then uhh, dont' do that plz.
+        // if you request outside of our directory, then send back like a bad request or something
+        // if you request a directory (or '/'), show the list of files within that directory
+        // if you request a file, return that on its own.
+
+        std.debug.print("request: {}\n", .{req});
+
+        try req.respond("hello there", .{});
     }
-
-
-    // const rawReq = try allocator.alloc(u8, 1024);
-    //
-    //
-    // const httpServer = std.http.Server.init(rawReq, null);
-    // httpServer.receiveHead()
-
-
-    // to create a little tcp server thing.
-    // get address
-    // bind process to address
-    // accept connections to that
-    // handle them
-
-    // want to create a file server wherever this is run
-    // start by just opening a socket and attaching it to that open port?
 }
