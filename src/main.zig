@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
 
     const address = try std.Io.net.IpAddress.parse("0.0.0.0", port);
 
-    var server = try address.listen(init.io, .{
+    var server = try (&address).listen(init.io, .{
         .reuse_address = true,
     });
     defer server.deinit(init.io);
@@ -56,6 +56,14 @@ pub fn main(init: std.process.Init) !void {
             });
         }
     }
+
+
+    // const rawReq = try allocator.alloc(u8, 1024);
+    //
+    //
+    // const httpServer = std.http.Server.init(rawReq, null);
+    // httpServer.receiveHead()
+
 
     // to create a little tcp server thing.
     // get address
