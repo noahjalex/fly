@@ -2,6 +2,8 @@ const std = @import("std");
 
 const zig_scripts = @import("zig_scripts");
 
+const UnrecognizedFile = error{};
+
 // Application should be named 'serve' or something obvious
 // When run, it opens fileserver on specified port (only arg provided) and serves files from there.
 pub fn main(init: std.process.Init) !void {
@@ -55,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
 
         // FILE RESPONSE HERE
         const cwd = std.Io.Dir.cwd();
-        const file_or_dir = cwd.openFile(init.io, relative_path, .{ .mode = .read_only}) catch |err| {
+        const file_or_dir = cwd.openFile(init.io, relative_path, .{ .mode = .read_only }) catch |err| {
             switch (err) {
                 error.FileNotFound => {
                     try req.respond("Not found", .{
@@ -81,13 +83,15 @@ pub fn main(init: std.process.Init) !void {
             // write response
             var response_buffer: [4096]u8 = undefined;
 
+            const file_type = mapFileType(relative_path) catch "text/plain; charset=utf-8";
+
             var response = try req.respondStreaming(&response_buffer, .{
                 .respond_options = .{
                     .keep_alive = false,
                     .extra_headers = &.{
                         .{
                             .name = "content-type",
-                            .value = "text/html; charset=utf-8",
+                            .value = file_type,
                         },
                     },
                 },
@@ -104,10 +108,9 @@ pub fn main(init: std.process.Init) !void {
         // i.e. /subdirectory/ OR /subdirectory -> serve that directory
         // read directories
         var dir = cwd.openDir(init.io, relative_path, .{ .iterate = true }) catch |err| {
-            std.debug.panic("opening dir: {}", .{ err });
+            std.debug.panic("opening dir: {}", .{err});
         };
         defer dir.close(init.io);
-
 
         // write response
         var response_buffer: [4096]u8 = undefined;
@@ -177,9 +180,9 @@ fn writeEntry(
     is_directory: bool,
 ) !void {
     if (is_directory) {
-        try writer.print("<li><a href=\"{s}\">{s}/</a></li>\n", .{path, name});
+        try writer.print("<li><a href=\"{s}\">{s}/</a></li>\n", .{ path, name });
     } else {
-        try writer.print("<li><a href=\"{s}\">{s}</a></li>\n", .{path, name});
+        try writer.print("<li><a href=\"{s}\">{s}</a></li>\n", .{ path, name });
     }
 }
 
@@ -190,4 +193,19 @@ fn writeClosing(writer: *std.Io.Writer) !void {
         \\</html>
         \\
     );
+}
+
+fn mapFileType(pathname: []const u8) ![]const u8 {
+    const index = std.mem.findScalarLast(u8, pathname, '.') orelse return error.UnrecognizedFile;
+    const extension: []const u8 = pathname[index..];
+
+    if (std.mem.eql(u8, extension, ".md")) {
+        return "text/markdown; charset=utf-8";
+    } else if (std.mem.eql(u8, extension, ".html")) {
+        return "text/html; charset=utf-8";
+    } else if (std.mem.eql(u8, extension, ".json")) {
+        return "application/json; charset=utf-8";
+    } else {
+        return error.UnrecognizedFile;
+    }
 }
