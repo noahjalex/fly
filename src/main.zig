@@ -8,6 +8,7 @@ const UnrecognizedFile = error{};
 // When run, it opens fileserver on specified port (only arg provided) and serves files from there.
 pub fn main(init: std.process.Init) !void {
     const log_requests = false;
+    const max_conn_count = 5;
 
     // parse args first
     const allocator = init.arena.allocator();
@@ -35,127 +36,25 @@ pub fn main(init: std.process.Init) !void {
 
     std.debug.print("listening on port {d}\n", .{port});
 
+    var slots: std.Io.Semaphore = .{
+        .permits = max_conn_count,
+    };
+
     while (true) {
-        const conn = try server.accept(init.io);
-        defer conn.close(init.io);
+        slots.waitUncancelable(init.io);
 
-        var reader_buffer: [4096]u8 = undefined; // a 4096 byte buffer (on the stack)
-        var writer_buffer: [4096]u8 = undefined;
+        const conn = server.accept(init.io) catch |err| {
+            slots.post(init.io);
+            return err;
+        };
 
-        var stream_reader = conn.reader(init.io, &reader_buffer);
-        var stream_writer = conn.writer(init.io, &writer_buffer);
+        const thread = std.Thread.spawn(.{}, connectionWorker, .{ conn, init.io, log_requests, &slots }) catch |err| {
+            conn.close(init.io);
+            slots.post(init.io);
+            return err;
+        };
 
-        var httpServer = std.http.Server.init(
-            &stream_reader.interface,
-            &stream_writer.interface,
-        );
-
-        request_loop: while (true) {
-            var req = httpServer.receiveHead() catch |err| switch (err) {
-                error.HttpConnectionClosing => break :request_loop,
-                else => return err,
-            };
-
-            if (log_requests) {
-                std.debug.print("got: {any} {s}\n", .{
-                    req.head.method,
-                    req.head.target,
-                });
-            }
-
-            const target = req.head.target;
-            const relative_path = if (target.len == 1) "." else target[1..];
-
-            // FILE RESPONSE HERE
-            const cwd = std.Io.Dir.cwd();
-            const info = cwd.statFile(init.io, relative_path, .{}) catch |err| {
-                switch (err) {
-                    error.FileNotFound => {
-                        try req.respond("Not found", .{ .status = .not_found });
-                        continue :request_loop;
-                    },
-                    else => return err,
-                }
-            };
-
-            switch (info.kind) {
-                .file => {
-                    const file = try cwd.openFile(init.io, relative_path, .{
-                        .mode = .read_only,
-                    });
-                    defer file.close(init.io);
-
-                    // write response
-                    var response_buffer: [4096]u8 = undefined;
-
-                    const file_type = mapFileType(relative_path) catch "text/plain; charset=utf-8";
-
-                    var response = try req.respondStreaming(&response_buffer, .{
-                        .respond_options = .{
-                            .extra_headers = &.{
-                                .{
-                                    .name = "content-type",
-                                    .value = file_type,
-                                },
-                            },
-                        },
-                    });
-                    var file_reader = file.reader(init.io, &.{});
-                    _ = try response.writer.sendFileAll(&file_reader, .unlimited);
-                    try response.end();
-                    // continue :request_loop;
-                },
-                .directory => {
-                    var dir = cwd.openDir(init.io, relative_path, .{ .iterate = true }) catch |err| {
-                        std.debug.panic("opening dir: {}", .{err});
-                    };
-                    defer dir.close(init.io);
-
-                    // write response
-                    var response_buffer: [4096]u8 = undefined;
-                    var response = try req.respondStreaming(&response_buffer, .{
-                        .respond_options = .{
-                            .extra_headers = &.{
-                                .{
-                                    .name = "content-type",
-                                    .value = "text/html; charset=utf-8",
-                                },
-                            },
-                        },
-                    });
-
-                    try writePremable(&response.writer);
-
-                    // create a buffer that's just for the path we're constructing
-                    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-
-                    var iterator = dir.iterate();
-                    while (try iterator.next(init.io)) |entry| {
-                        var path_writer: std.Io.Writer = .fixed(&path_buffer);
-
-                        try path_writer.writeAll(target);
-
-                        if (!std.mem.endsWith(u8, target, "/")) {
-                            try path_writer.writeAll("/");
-                        }
-
-                        try path_writer.writeAll(entry.name);
-
-                        const entry_path = path_writer.buffered();
-
-                        try writeEntry(&response.writer, entry_path, entry.name, entry.kind == .directory);
-                    }
-
-                    try writeClosing(&response.writer);
-                    try response.end();
-                },
-                else => {
-                    try req.respond("Bad request", .{
-                        .status = std.http.Status.bad_request,
-                    });
-                },
-            }
-        }
+        thread.detach();
     }
 }
 
@@ -207,5 +106,134 @@ fn mapFileType(pathname: []const u8) ![]const u8 {
         return "application/json; charset=utf-8";
     } else {
         return error.UnrecognizedFile;
+    }
+}
+
+fn connectionWorker(conn: std.Io.net.Stream, io: std.Io, log_requests: bool, slots: *std.Io.Semaphore) void {
+    defer slots.post(io);
+    defer conn.close(io);
+
+    handleConnection(conn, io, log_requests) catch |err| {
+        std.debug.print("connection error: {}\n", .{err});
+    };
+}
+
+fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !void {
+    var reader_buffer: [4096]u8 = undefined; // a 4096 byte buffer (on the stack)
+    var writer_buffer: [4096]u8 = undefined;
+
+    var stream_reader = conn.reader(io, &reader_buffer);
+    var stream_writer = conn.writer(io, &writer_buffer);
+
+    var httpServer = std.http.Server.init(
+        &stream_reader.interface,
+        &stream_writer.interface,
+    );
+
+    request_loop: while (true) {
+        var req = httpServer.receiveHead() catch |err| switch (err) {
+            error.HttpConnectionClosing => break :request_loop,
+            else => return err,
+        };
+
+        if (log_requests) {
+            std.debug.print("got: {any} {s}\n", .{
+                req.head.method,
+                req.head.target,
+            });
+        }
+
+        const target = req.head.target;
+        const relative_path = if (target.len == 1) "." else target[1..];
+
+        // FILE RESPONSE HERE
+        const cwd = std.Io.Dir.cwd();
+        const info = cwd.statFile(io, relative_path, .{}) catch |err| {
+            switch (err) {
+                error.FileNotFound => {
+                    try req.respond("Not found", .{ .status = .not_found });
+                    continue :request_loop;
+                },
+                else => return err,
+            }
+        };
+
+        switch (info.kind) {
+            .file => {
+                const file = try cwd.openFile(io, relative_path, .{
+                    .mode = .read_only,
+                });
+                defer file.close(io);
+
+                // write response
+                var response_buffer: [4096]u8 = undefined;
+
+                const file_type = mapFileType(relative_path) catch "text/plain; charset=utf-8";
+
+                var response = try req.respondStreaming(&response_buffer, .{
+                    .respond_options = .{
+                        .extra_headers = &.{
+                            .{
+                                .name = "content-type",
+                                .value = file_type,
+                            },
+                        },
+                    },
+                });
+                var file_reader = file.reader(io, &.{});
+                _ = try response.writer.sendFileAll(&file_reader, .unlimited);
+                try response.end();
+                // continue :request_loop;
+            },
+            .directory => {
+                var dir = cwd.openDir(io, relative_path, .{ .iterate = true }) catch |err| {
+                    std.debug.panic("opening dir: {}", .{err});
+                };
+                defer dir.close(io);
+
+                // write response
+                var response_buffer: [4096]u8 = undefined;
+                var response = try req.respondStreaming(&response_buffer, .{
+                    .respond_options = .{
+                        .extra_headers = &.{
+                            .{
+                                .name = "content-type",
+                                .value = "text/html; charset=utf-8",
+                            },
+                        },
+                    },
+                });
+
+                try writePremable(&response.writer);
+
+                // create a buffer that's just for the path we're constructing
+                var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+
+                var iterator = dir.iterate();
+                while (try iterator.next(io)) |entry| {
+                    var path_writer: std.Io.Writer = .fixed(&path_buffer);
+
+                    try path_writer.writeAll(target);
+
+                    if (!std.mem.endsWith(u8, target, "/")) {
+                        try path_writer.writeAll("/");
+                    }
+
+                    try path_writer.writeAll(entry.name);
+
+                    const entry_path = path_writer.buffered();
+
+                    try writeEntry(&response.writer, entry_path, entry.name, entry.kind == .directory);
+                }
+
+                try writeClosing(&response.writer);
+                try response.end();
+            },
+            else => {
+                try req.respond("Bad request", .{
+                    .status = std.http.Status.bad_request,
+                });
+            },
+        }
     }
 }
