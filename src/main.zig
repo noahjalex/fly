@@ -74,12 +74,6 @@ pub fn main(init: std.process.Init) !void {
         const info = try file_or_dir.stat(init.io);
 
         if (info.kind == .file) {
-            // read the file
-            const file = try cwd.openFile(init.io, relative_path, .{
-                .mode = .read_only,
-            });
-            defer file.close(init.io);
-
             // write response
             var response_buffer: [4096]u8 = undefined;
 
@@ -97,7 +91,7 @@ pub fn main(init: std.process.Init) !void {
                 },
             });
 
-            var file_reader = file.reader(init.io, &.{});
+            var file_reader = file_or_dir.reader(init.io, &.{});
 
             _ = try response.writer.sendFileAll(&file_reader, .unlimited);
             try response.end();
