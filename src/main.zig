@@ -68,23 +68,23 @@ pub fn main(init: std.process.Init) !void {
 
             // FILE RESPONSE HERE
             const cwd = std.Io.Dir.cwd();
-            const file_or_dir = cwd.openFile(init.io, relative_path, .{ .mode = .read_only }) catch |err| {
+            const info = cwd.statFile(init.io, relative_path, .{}) catch |err| {
                 switch (err) {
                     error.FileNotFound => {
-                        try req.respond("Not found", .{
-                            .status = std.http.Status.not_found,
-                        });
+                        try req.respond("Not found", .{ .status = .not_found });
                         continue :request_loop;
                     },
-                    else => std.debug.panic("error: {}", .{err}),
+                    else => return err,
                 }
             };
-            defer file_or_dir.close(init.io);
-
-            const info = try file_or_dir.stat(init.io);
 
             switch (info.kind) {
                 .file => {
+                    const file = try cwd.openFile(init.io, relative_path, .{
+                        .mode = .read_only,
+                    });
+                    defer file.close(init.io);
+
                     // write response
                     var response_buffer: [4096]u8 = undefined;
 
@@ -100,9 +100,7 @@ pub fn main(init: std.process.Init) !void {
                             },
                         },
                     });
-
-                    var file_reader = file_or_dir.reader(init.io, &.{});
-
+                    var file_reader = file.reader(init.io, &.{});
                     _ = try response.writer.sendFileAll(&file_reader, .unlimited);
                     try response.end();
                     // continue :request_loop;
