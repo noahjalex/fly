@@ -55,9 +55,7 @@ pub fn main(init: std.process.Init) !void {
 
         // FILE RESPONSE HERE
         const cwd = std.Io.Dir.cwd();
-        const file_or_dir = try cwd.openFile(init.io, relative_path, .{ .mode = .read_only});
-
-        const info = file_or_dir.stat(init.io) catch |err| {
+        const file_or_dir = cwd.openFile(init.io, relative_path, .{ .mode = .read_only}) catch |err| {
             switch (err) {
                 error.FileNotFound => {
                     try req.respond("Not found", .{
@@ -69,6 +67,9 @@ pub fn main(init: std.process.Init) !void {
                 else => std.debug.panic("error: {}", .{err}),
             }
         };
+        defer file_or_dir.close(init.io);
+
+        const info = try file_or_dir.stat(init.io);
 
         if (info.kind == .file) {
             // read the file
