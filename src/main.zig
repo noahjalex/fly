@@ -49,7 +49,10 @@ pub fn main(init: std.process.Init) !void {
         const writer = &stream_writer.interface;
 
         var httpServer = std.http.Server.init(reader, writer);
-        var req = try httpServer.receiveHead();
+        var req = httpServer.receiveHead() catch |err| switch (err) {
+            error.HttpConnectionClosing => continue,
+            else => return err,
+        };
         std.debug.print("got: {any} {s}\n", .{ req.head.method, req.head.target });
 
         const target = req.head.target;
