@@ -50,25 +50,14 @@ pub fn main(init: std.process.Init) !void {
         var req = try httpServer.receiveHead();
         std.debug.print("got: {any} {s}\n", .{ req.head.method, req.head.target });
 
-        // split up target path components
-        // i.e. /subdirectory/ OR /subdirectory -> serve that directory
-        // i.e. /index.html OR /subdirectory/index.html -> serve the respective file
-        var path_buf: [256]u8 = undefined;
-        var path_lgth: usize = 0;
-        @memcpy(
-            path_buf[path_lgth..1],
-            ".",
-        );
-        path_lgth +=1;
+        const target = req.head.target;
+        const relative_path = if (target.len == 1) "." else target[1..];
 
-        @memcpy(
-            path_buf[path_lgth..path_lgth+req.head.target.len],
-            req.head.target
-        );
-        path_lgth += req.head.target.len;
+        // FILE RESPONSE HERE
+        const cwd = std.Io.Dir.cwd();
+        const file_or_dir = try cwd.openFile(init.io, relative_path, .{ .mode = .read_only});
 
-        // read directories
-        var dir = std.Io.Dir.cwd().openDir(init.io, path_buf[0..path_lgth], .{ .iterate = true }) catch |err| {
+        const info = file_or_dir.stat(init.io) catch |err| {
             switch (err) {
                 error.FileNotFound => {
                     try req.respond("Not found", .{
@@ -80,7 +69,42 @@ pub fn main(init: std.process.Init) !void {
                 else => std.debug.panic("error: {}", .{err}),
             }
         };
+
+        if (info.kind == .file) {
+            // read the file
+            const file = try cwd.openFile(init.io, relative_path, .{
+                .mode = .read_only,
+            });
+            defer file.close(init.io);
+
+            // write response
+            var response_buffer: [4096]u8 = undefined;
+
+            var response = try req.respondStreaming(&response_buffer, .{
+                .respond_options = .{
+                    .keep_alive = false,
+                    .extra_headers = &.{
+                        .{
+                            .name = "content-type",
+                            .value = "text/html; charset=utf-8",
+                        },
+                    },
+                },
+            });
+
+            var file_reader = file.reader(init.io, &.{});
+
+            _ = try response.writer.sendFileAll(&file_reader, .unlimited);
+            try response.end();
+            continue;
+        }
+
+        // DIRECTORY TRAVERSAL BELOW
+        // i.e. /subdirectory/ OR /subdirectory -> serve that directory
+        // read directories
+        var dir = try cwd.openDir(init.io, relative_path, .{ .iterate = true });
         defer dir.close(init.io);
+
 
         // write response
         var response_buffer: [4096]u8 = undefined;
@@ -96,17 +120,25 @@ pub fn main(init: std.process.Init) !void {
             },
         });
 
+        // create a buffer that's just for the path we're constructing
+        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        var path_writer: std.Io.Writer = .fixed(&path_buffer);
 
         try writePremable(&response.writer);
 
         var iterator = dir.iterate();
-
         while (try iterator.next(init.io)) |entry| {
-            try writeEntry(
-                &response.writer,
-                entry.name,
-                entry.kind == .directory
-            );
+            if (target.len > 1) {
+                try path_writer.writeAll(target);
+            }
+
+            // for each entry, write the name to this path, we only need this for the lifetime of writing that component to the http thing
+            try path_writer.writeAll("/");
+            try path_writer.writeAll(entry.name);
+
+            const entry_path = path_writer.buffered();
+
+            try writeEntry(&response.writer, entry_path, entry.name, entry.kind == .directory);
         }
 
         try writeClosing(&response.writer);
@@ -123,34 +155,7 @@ pub fn main(init: std.process.Init) !void {
 fn writePremable(writer: *std.Io.Writer) !void {
     try writer.writeAll(
         \\<!DOCTYPE html>
-        \\<html lang="en">
-        \\<head>
-        \\<meta charset="UTF-8">
-        \\<meta name="viewport" content="width=device-width, initial-scale=1.0">
-        \\<title>Page Title</title>
-        \\</head>
-        \\<body>
-        \\<ul>
-    );
-}
-
-fn writeEntry(
-    writer: *std.Io.Writer,
-    name: []const u8,
-    is_directory: bool,
-) !void {
-    if (is_directory) {
-        try writer.print("<li><a href=\"{s}\">{s}/</a></li>\n", .{name, name});
-    } else {
-        try writer.print("<li><a href=\"{s}\">{s}</a></li>\n", .{name, name});
-    }
-}
-
-fn writeClosing(writer: *std.Io.Writer) !void {
-    try writer.writeAll(
-        \\</ul>
-        \\</body>
-        \\</html>
+        \\<html lang="en"></html>
         \\
     );
 }
