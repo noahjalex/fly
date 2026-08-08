@@ -73,83 +73,83 @@ pub fn main(init: std.process.Init) !void {
 
         const info = try file_or_dir.stat(init.io);
 
-        if (info.kind == .file) {
-            // write response
-            var response_buffer: [4096]u8 = undefined;
+        switch (info.kind) {
+            .file => {
+                // write response
+                var response_buffer: [4096]u8 = undefined;
 
-            const file_type = mapFileType(relative_path) catch "text/plain; charset=utf-8";
+                const file_type = mapFileType(relative_path) catch "text/plain; charset=utf-8";
 
-            var response = try req.respondStreaming(&response_buffer, .{
-                .respond_options = .{
-                    .keep_alive = false,
-                    .extra_headers = &.{
-                        .{
-                            .name = "content-type",
-                            .value = file_type,
+                var response = try req.respondStreaming(&response_buffer, .{
+                    .respond_options = .{
+                        .keep_alive = false,
+                        .extra_headers = &.{
+                            .{
+                                .name = "content-type",
+                                .value = file_type,
+                            },
                         },
                     },
-                },
-            });
+                });
 
-            var file_reader = file_or_dir.reader(init.io, &.{});
+                var file_reader = file_or_dir.reader(init.io, &.{});
 
-            _ = try response.writer.sendFileAll(&file_reader, .unlimited);
-            try response.end();
-            continue;
-        }
-
-        // DIRECTORY TRAVERSAL BELOW
-        // i.e. /subdirectory/ OR /subdirectory -> serve that directory
-        // read directories
-        var dir = cwd.openDir(init.io, relative_path, .{ .iterate = true }) catch |err| {
-            std.debug.panic("opening dir: {}", .{err});
-        };
-        defer dir.close(init.io);
-
-        // write response
-        var response_buffer: [4096]u8 = undefined;
-        var response = try req.respondStreaming(&response_buffer, .{
-            .respond_options = .{
-                .keep_alive = false,
-                .extra_headers = &.{
-                    .{
-                        .name = "content-type",
-                        .value = "text/html; charset=utf-8",
-                    },
-                },
+                _ = try response.writer.sendFileAll(&file_reader, .unlimited);
+                try response.end();
+                continue;
             },
-        });
+            .directory => {
+                var dir = cwd.openDir(init.io, relative_path, .{ .iterate = true }) catch |err| {
+                    std.debug.panic("opening dir: {}", .{err});
+                };
+                defer dir.close(init.io);
 
-        try writePremable(&response.writer);
+                // write response
+                var response_buffer: [4096]u8 = undefined;
+                var response = try req.respondStreaming(&response_buffer, .{
+                    .respond_options = .{
+                        .keep_alive = false,
+                        .extra_headers = &.{
+                            .{
+                                .name = "content-type",
+                                .value = "text/html; charset=utf-8",
+                            },
+                        },
+                    },
+                });
 
-        // create a buffer that's just for the path we're constructing
-        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+                try writePremable(&response.writer);
 
-        var iterator = dir.iterate();
-        while (try iterator.next(init.io)) |entry| {
-            var path_writer: std.Io.Writer = .fixed(&path_buffer);
+                // create a buffer that's just for the path we're constructing
+                var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
 
-            try path_writer.writeAll(target);
+                var iterator = dir.iterate();
+                while (try iterator.next(init.io)) |entry| {
+                    var path_writer: std.Io.Writer = .fixed(&path_buffer);
 
-            if (!std.mem.endsWith(u8, target, "/")) {
-                try path_writer.writeAll("/");
-            }
+                    try path_writer.writeAll(target);
 
-            try path_writer.writeAll(entry.name);
+                    if (!std.mem.endsWith(u8, target, "/")) {
+                        try path_writer.writeAll("/");
+                    }
 
-            const entry_path = path_writer.buffered();
+                    try path_writer.writeAll(entry.name);
 
-            try writeEntry(&response.writer, entry_path, entry.name, entry.kind == .directory);
+                    const entry_path = path_writer.buffered();
+
+                    try writeEntry(&response.writer, entry_path, entry.name, entry.kind == .directory);
+                }
+
+                try writeClosing(&response.writer);
+                try response.end();
+            },
+            else => {
+                try req.respond("Bad request", .{
+                    .status = std.http.Status.bad_request,
+                    .keep_alive = false,
+                });
+            },
         }
-
-        try writeClosing(&response.writer);
-        try response.end();
-
-        // now we know stuff about the request:
-        // if the method is anything other than 'GET', then uhh, dont' do that plz.
-        // if you request outside of our directory, then send back like a bad request or something
-        // if you request a directory (or '/'), show the list of files within that directory
-        // if you request a file, return that on its own.
     }
 }
 
