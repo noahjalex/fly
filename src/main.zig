@@ -103,7 +103,9 @@ pub fn main(init: std.process.Init) !void {
         // DIRECTORY TRAVERSAL BELOW
         // i.e. /subdirectory/ OR /subdirectory -> serve that directory
         // read directories
-        var dir = try cwd.openDir(init.io, relative_path, .{ .iterate = true });
+        var dir = cwd.openDir(init.io, relative_path, .{ .iterate = true }) catch |err| {
+            std.debug.panic("opening dir: {}", .{ err });
+        };
         defer dir.close(init.io);
 
 
@@ -121,20 +123,21 @@ pub fn main(init: std.process.Init) !void {
             },
         });
 
+        try writePremable(&response.writer);
+
         // create a buffer that's just for the path we're constructing
         var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-        var path_writer: std.Io.Writer = .fixed(&path_buffer);
-
-        try writePremable(&response.writer);
 
         var iterator = dir.iterate();
         while (try iterator.next(init.io)) |entry| {
-            if (target.len > 1) {
-                try path_writer.writeAll(target);
+            var path_writer: std.Io.Writer = .fixed(&path_buffer);
+
+            try path_writer.writeAll(target);
+
+            if (!std.mem.endsWith(u8, target, "/")) {
+                try path_writer.writeAll("/");
             }
 
-            // for each entry, write the name to this path, we only need this for the lifetime of writing that component to the http thing
-            try path_writer.writeAll("/");
             try path_writer.writeAll(entry.name);
 
             const entry_path = path_writer.buffered();
