@@ -9,15 +9,15 @@ const UnrecognizedFile = error{};
 pub fn main(init: std.process.Init) !void {
     const log_requests = false;
     const max_conn_count = 5;
+    const host = "0.0.0.0";
 
     // parse args first
     const allocator = init.arena.allocator();
     var args = try init.minimal.args.iterateAllocator(allocator);
 
-    _ = args.next();
-
+    const script_name = args.next().?;
     const port_text = args.next() orelse {
-        std.debug.print("usage: <> <port>\n", .{});
+        std.debug.print("usage: {s} <port>\n", .{script_name});
         return;
     };
 
@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 
-    const address = try std.Io.net.IpAddress.parse("0.0.0.0", port);
+    const address = try std.Io.net.IpAddress.parse(host, port);
 
     var server = try (&address).listen(init.io, .{
         .reuse_address = true,
