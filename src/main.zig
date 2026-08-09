@@ -119,7 +119,8 @@ fn connectionWorker(conn: std.Io.net.Stream, io: std.Io, log_requests: bool, slo
 }
 
 fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !void {
-    var reader_buffer: [4096]u8 = undefined; // a 4096 byte buffer (on the stack)
+    // Setup read and write buffers to handle response
+    var reader_buffer: [4096]u8 = undefined;
     var writer_buffer: [4096]u8 = undefined;
 
     var stream_reader = conn.reader(io, &reader_buffer);
@@ -132,7 +133,7 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
 
     request_loop: while (true) {
         var req = httpServer.receiveHead() catch |err| switch (err) {
-            error.HttpConnectionClosing => break :request_loop,
+            error.HttpConnectionClosing, error.ReadFailed => break :request_loop,
             else => return err,
         };
 
@@ -144,9 +145,10 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
         }
 
         const target = req.head.target;
-        const relative_path = if (target.len == 1) "." else target[1..];
+        // Remove any query strings from path (not supported)
+        const index_of_end_of_path = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
+        const relative_path = if (target.len == 1) "." else target[1..index_of_end_of_path];
 
-        // FILE RESPONSE HERE
         const cwd = std.Io.Dir.cwd();
         const info = cwd.statFile(io, relative_path, .{}) catch |err| {
             switch (err) {
@@ -158,6 +160,7 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
             }
         };
 
+        // Process based on whether it's directory or file; respond bad request otherwise
         switch (info.kind) {
             .file => {
                 const file = try cwd.openFile(io, relative_path, .{
@@ -165,7 +168,6 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
                 });
                 defer file.close(io);
 
-                // write response
                 var response_buffer: [4096]u8 = undefined;
 
                 const file_type = mapFileType(relative_path) catch "text/plain; charset=utf-8";
@@ -183,7 +185,6 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
                 var file_reader = file.reader(io, &.{});
                 _ = try response.writer.sendFileAll(&file_reader, .unlimited);
                 try response.end();
-                // continue :request_loop;
             },
             .directory => {
                 var dir = cwd.openDir(io, relative_path, .{ .iterate = true }) catch |err| {
@@ -191,7 +192,6 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
                 };
                 defer dir.close(io);
 
-                // write response
                 var response_buffer: [4096]u8 = undefined;
                 var response = try req.respondStreaming(&response_buffer, .{
                     .respond_options = .{
@@ -206,16 +206,22 @@ fn handleConnection(conn: std.Io.net.Stream, io: std.Io, log_requests: bool) !vo
 
                 try writePremable(&response.writer);
 
-                // create a buffer that's just for the path we're constructing
+                // Create a buffer that's just for the path we're constructing
                 var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
 
                 var iterator = dir.iterate();
                 while (try iterator.next(io)) |entry| {
                     var path_writer: std.Io.Writer = .fixed(&path_buffer);
 
-                    try path_writer.writeAll(target);
+                    // Should start with '/'
+                    if (!std.mem.startsWith(u8, relative_path, "/")) {
+                        try path_writer.writeAll("/");
+                    }
 
-                    if (!std.mem.endsWith(u8, target, "/")) {
+                    try path_writer.writeAll(relative_path);
+
+                    // Path up to this point should end with '/'
+                    if (!std.mem.endsWith(u8, relative_path, "/")) {
                         try path_writer.writeAll("/");
                     }
 
