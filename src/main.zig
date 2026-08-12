@@ -2,8 +2,6 @@ const std = @import("std");
 
 const zig_scripts = @import("zig_scripts");
 
-const UnrecognizedFile = error{};
-
 // Application should be named 'serve' or something obvious
 // When run, it opens fileserver on specified port (only arg provided) and serves files from there.
 pub fn main(init: std.process.Init) !void {
